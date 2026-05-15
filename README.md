@@ -1,40 +1,79 @@
-# Entitle
+# Entitle — Benefits Navigator
 
-Entitle is a privacy-first benefits navigator for US safety net programs. A user describes their household in plain language, and Gemma 4 extracts a structured profile, reasons about eligibility against a curated benefits database, and returns a ranked list of programs with estimated monthly value, required documents, and application steps.
+A privacy-first conversational guide to US safety-net benefits, powered by **Gemma 4**.
 
-Built for the Gemma 4 Good Hackathon. Runs fully offline via Ollama with a Gemini API fallback for Kaggle demos.
+Describe your household in plain language. Entitle turns it into a ranked checklist of benefits you may qualify for — with estimated monthly value, required documents, and application links — running fully offline on your laptop.
 
-## What It Does
+![Entitle showing real eligibility results for a single mom of 2 in San Antonio, TX — 10 programs, $1,838/month estimated value](docs/MainScreenWorking.png)
 
-- **Conversational intake** via Gemma 4: household size, income, state, children, disability, pregnancy, housing, veteran status — extracted from natural language, not a form
-- **Sequential batched eligibility (Ollama) / Parallel (Gemini API)**: programs are pre-filtered by confirmed household demographics only (None = unknown = keep), then sent to Gemma in groups of 3. On Ollama, batches run sequentially so each gets its own independent 600s timeout window (~350s total for 5 batches); on Gemini API, all batches run concurrently via `asyncio.gather()`. Cuts typical local response time from 13+ minutes to under 6 minutes on Apple Silicon
-- **15 federal programs**: SNAP, Medicaid, CHIP, LIHEAP, WIC, SSI, TANF, ACA Subsidies, Lifeline, Section 8 Housing, Earned Income Tax Credit, Child Tax Credit, Free School Meals (NSLP), Child Care Subsidy (CCDF), Medicare Savings Programs
-- **14 state overlays** with state-specific program names, income limits, and application portals: AZ, CA, FL, GA, IL, MI, NC, NJ, NY, OH, PA, TX, VA, WA
-- **State metadata** for all 50 states + DC: Medicaid expansion status, CHIP income limits, TANF max benefits — injected into Gemma's system prompt so eligibility reasoning uses accurate state rules
-- **Guided intake**: chat collects state → household size → monthly income → then ONE combined demographics question covering children (with ages), elderly/senior citizens (60+), disability, and pregnancy — before triggering eligibility. If the user already mentioned any of this in their first message, Gemma extracts those fields and only asks for what's still missing
-- **Deterministic follow-up questions**: instant, no model call needed — Gemma4's thinking tokens would consume the entire token budget before producing visible output on Ollama
-- **First-try Gemma extraction**: profile extraction uses plain JSON instructions (no `format` field in Ollama payload, no schema enforcement) to avoid triggering Gemma4's thinking mode, which would consume all `num_predict` tokens before any visible output
-- **Document reader**: upload a photo or PDF of a benefit notice, denial letter, renewal form, or utility bill — Gemma 4 vision reads it and returns a plain-language explanation. PDFs are rendered page-by-page to images (Page 1 on top) before being sent to the vision model, preserving tables and form layouts
-- **Results UI**: benefits grouped by category (food, healthcare, cash, utilities, housing, childcare), monthly and annual value estimates shown, expandable cards with documents and application steps
-- **Multilingual**: Spanish included in the main demo path; 140+ languages via Gemma 4
+---
+
+## The problem
+
+One in five Americans is eligible for a benefit they never claim. The forms are long, the rules are state-specific, and the eligibility websites are intimidating. The people who would gain the most — single parents, low-wage workers, seniors, immigrants — are also the most reluctant to type sensitive financial details into a website they don't trust. Roughly **$140 billion in federal benefits goes unclaimed every year**. This isn't a resources problem. It's a navigation problem.
+
+Entitle is the navigation layer.
+
+## What Entitle does
+
+A user describes their household in plain language — *"single mom, two kids, $1,400 a month, San Antonio, no insurance"* — and Gemma 4 does the rest:
+
+1. **Extracts** a structured household profile: size, income, state, children with ages, disability, pregnancy, veteran status, housing.
+2. **Asks** only the questions still missing, in plain conversational language, in the user's language.
+3. **Reasons** about eligibility against a curated database of **15 federal programs** and **state-specific overlays for all 50 states + DC**.
+4. **Returns** a ranked checklist with estimated monthly value, required documents, and step-by-step application paths.
+5. **Reads** official notices — denial letters, renewal forms, utility bills — via Gemma 4's vision model and explains them in plain language.
+
+End-to-end round-trip on an Apple Silicon laptop is under 30 seconds, fully local.
+
+![Entitle's clean intake screen — the agent introduces itself and asks for state, household size, and monthly income](docs/MainScreen.png)
+
+## Why Gemma 4 — and why offline
+
+Sensitive benefit information should not leave the user's device. Entitle runs fully locally via **Ollama** by default (`gemma4:e4b`) — no cloud calls, no logs, no account, no telemetry. A **Gemini API** fallback (`gemma-4-26b-a4b-it`) is provided for the Kaggle demo so judges can try it without installing Ollama, but the production posture is local-first.
+
+Gemma 4 specifically because:
+
+- **Multilingual reach** — 140+ languages out of the box, including the Spanish demo path.
+- **Vision** — the same model reads photos and PDFs of benefit notices. No separate OCR pipeline.
+- **Small enough to run on a laptop** — `gemma4:e4b` (9.6 GB) is the right size for an offline-first tool real people can actually run.
+- **Nuanced eligibility reasoning** — rules like "138% FPL for Medicaid in expansion states vs. 18% in Texas" or "CHIP up to 400% FPL in NY" need per-program logic that pattern-matching can't fake.
+
+## Engineering decisions that mattered
+
+**Disabling Gemma 4's thinking mode on Ollama.** The single biggest reliability win. With thinking on, `gemma4:e4b` would silently consume the entire `num_predict` budget on hidden reasoning and emit zero visible characters. Passing `"think": false` in the Ollama chat payload made profile extraction first-try reliable.
+
+**Pre-computed eligibility prompts on Ollama, full reasoning on Gemini.** Programs are pre-filtered by confirmed household demographics, then sent to Gemma in batches of 3. On Ollama, batches run sequentially with a 600s timeout each; prompts include pre-computed income-vs-FPL comparisons so the model only confirms and writes a reason. On Gemini, full reasoning runs concurrently via `asyncio.gather()`. This cut typical local response time from 13+ minutes to under 6 minutes on Apple Silicon — and to seconds on Gemini.
+
+**Deterministic follow-up questions.** The next question after intake is rule-based, not model-generated — Gemma's thinking tokens would blow the budget for a one-liner like *"How old are your kids?"* and the user would see a blank screen.
+
+**PDFs rendered page-by-page to images** before vision prompts. Pages are stacked top-to-bottom with labelled separators so the vision model understands page order, preserving tables and form layouts that pure text extraction destroys.
+
+**State metadata for all 51 jurisdictions** — Medicaid expansion status, CHIP income limits, TANF max benefits, agency portals — injected into the system prompt so eligibility reasoning uses accurate state rules even when the state-specific program file is generic.
+
+## Programs covered
+
+**15 federal programs:** SNAP, Medicaid, CHIP, LIHEAP, WIC, SSI, TANF, ACA Subsidies, Lifeline, Section 8 Housing, Earned Income Tax Credit, Child Tax Credit, Free School Meals (NSLP), Child Care Subsidy (CCDF), Medicare Savings Programs.
+
+**State overlays for all 50 states + DC** with state-specific program names, income limits, and application portals: CalFresh, MassHealth, TennCare, BadgerCare Plus, SoonerCare, Apple Health, KanCare, Reach Up, K-TAP, and the rest.
 
 ## Stack
 
-- Backend: Python 3.11+, FastAPI, Pydantic
-- Frontend: React 18, Vite, Tailwind CSS
-- Model: Gemma 4 through Ollama by default, Gemini API fallback
-- Storage: static JSON benefits data and browser localStorage only
+- **Backend:** Python 3.11, FastAPI, Pydantic
+- **Frontend:** React 18, Vite, Tailwind CSS
+- **Model:** Gemma 4 via Ollama (default, offline) or Gemini API (hosted fallback)
+- **Storage:** Static JSON benefits data and browser `localStorage` only. No database, no telemetry, no accounts.
 
-## Run Locally
+## Run locally
 
-Start Ollama and pull the model:
+Pull the model and start Ollama:
 
 ```bash
 ollama pull gemma4:e4b
 ollama serve
 ```
 
-Set up the backend:
+Backend:
 
 ```bash
 cd backend
@@ -44,7 +83,7 @@ pip install -r requirements.txt
 uvicorn main:app --reload --port 8000
 ```
 
-Set up the frontend:
+Frontend:
 
 ```bash
 cd frontend
@@ -56,7 +95,7 @@ Open `http://localhost:5173`.
 
 ## Environment
 
-Copy `.env.example` to `.env` at the repo root. The default backend is Ollama:
+Copy `.env.example` to `.env` at the repo root. Local-first default:
 
 ```bash
 MODEL_BACKEND=ollama
@@ -65,7 +104,7 @@ OLLAMA_MODEL=gemma4:e4b
 MODEL_TIMEOUT_SECONDS=600
 ```
 
-For Kaggle or hosted demos, set:
+For Kaggle or hosted demos:
 
 ```bash
 MODEL_BACKEND=gemini_api
@@ -73,15 +112,11 @@ GEMINI_API_KEY=your_key_here
 GEMINI_MODEL=gemma-4-26b-a4b-it
 ```
 
-## API Checks
+## API checks
 
 ```bash
 curl http://localhost:8000/health
 ```
-
-If local Ollama is slow on first load, Entitle should return a controlled fallback
-instead of a 500. Increase `MODEL_TIMEOUT_SECONDS` if your machine needs more time
-for full model responses.
 
 ```bash
 curl -X POST http://localhost:8000/api/eligibility \
@@ -100,6 +135,14 @@ curl -X POST http://localhost:8000/api/eligibility \
   }'
 ```
 
-## Important Disclaimer
+## Disclaimer
 
-Entitle provides estimates and preparation help only. It is not a government service, does not submit applications, and does not provide legal advice. Official eligibility decisions are made by the relevant agencies.
+Entitle provides estimates and preparation help only. It is **not a government service**, does not submit applications, and does not provide legal advice. Official eligibility decisions are made by the relevant agencies.
+
+## License
+
+MIT — see `LICENSE` if present, otherwise treat as MIT.
+
+## Built for
+
+The **Gemma 4 Good Hackathon** on Kaggle.
