@@ -203,8 +203,11 @@ async def call_gemini_api(
         response_schema=response_schema if response_schema else None,
     )
 
-    # Add thinking budget if enabled (Gemma 4 configurable thinking)
-    if settings.enable_thinking:
+    # Thinking budget is only valid for Gemini models on the Google AI API.
+    # Gemma 4 served via Google AI (e.g. "gemma-4-26b-a4b-it") rejects
+    # thinking_config with a 400 INVALID_ARGUMENT: "Thinking budget is not
+    # supported for this model." Skip it whenever the model is a Gemma variant.
+    if settings.enable_thinking and not settings.gemini_model.lower().startswith("gemma"):
         config.thinking_config = types.ThinkingConfig(
             thinking_budget=1024  # tokens for thinking — more for complex eligibility
         )
